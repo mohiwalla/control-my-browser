@@ -15,6 +15,7 @@ Run these on the Mac.
 3. Download and install. Running it again later updates it.
 
    ```bash
+   set -e
    dir="$HOME/.local/share/control-my-browser"
    if [ -d "$dir/.git" ]; then git -C "$dir" pull --ff-only; else git clone https://github.com/mohiwalla/control-my-browser "$dir"; fi
    "$dir/install.sh"
