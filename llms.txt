@@ -10,7 +10,8 @@ Run these on the Mac.
 
 1. Tell the user what this allows, and wait for their yes. Any program running as them will be able to ask Cua Driver for access to pages they are logged in to. On macOS 27 and later it also needs Full Disk Access, which lets Cua Driver read almost all their files. It is early and has had little testing.
 
-2. If `~/.local/share/control-my-mac` does not exist, install Control My Mac first, including its permissions: https://raw.githubusercontent.com/mohiwalla/control-my-mac/main/llms.txt
+2. Install Control My Mac, including its permissions: https://raw.githubusercontent.com/mohiwalla/control-my-mac/main/llms.txt
+   If it is already there, do its download and install step again, which updates it.
 
 3. Download and install. Running it again later updates it.
 
