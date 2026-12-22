@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Run on the Mac, after control-my-mac/install.sh --signed-in-chrome.
+# Run on the Mac. Installs cmb and its skill, on top of control-my-mac in the folder next to this one.
 set -euo pipefail
 dir="$(cd -- "$(dirname -- "$0")" && pwd)"
-[[ -x "$HOME/.local/bin/cmm" ]] || { echo "Install control-my-mac first: https://github.com/mohiwalla/control-my-mac" >&2; exit 1; }
-grep -q existing-profile "$HOME/Library/LaunchAgents/io.controlmymac.cuadriver.plist" 2>/dev/null || {
-  echo "Run control-my-mac/install.sh --signed-in-chrome first, so Cua Driver may connect to your Chrome." >&2
-  exit 1
-}
+base="$dir/../control-my-mac"
+[[ -x "$base/install.sh" ]] || { echo "Put control-my-mac next to this folder first: https://github.com/mohiwalla/control-my-mac" >&2; exit 1; }
+"$base/install.sh" --signed-in-chrome
 install -m 755 "$dir/bin/cmb" "$HOME/.local/bin/cmb"
+"$base/skill/install.sh" "$dir/skill"
 echo "Installed cmb"
