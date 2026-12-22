@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""cmb: act on pages in the Chrome you are signed in to, including tabs you are not looking at.
+
+It builds on control-my-mac: `cmm` talks to Cua Driver and keeps the sessions, and
+cmm-cursor draws the agent's cursor. Run `cmb <command> --help`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+from importlib.machinery import SourceFileLoader
+
+CMM = pathlib.Path.home() / ".local" / "bin" / "cmm"
+if not CMM.exists():
+    sys.exit("cmb: install control-my-mac first: https://github.com/mohiwalla/control-my-mac")
+# One copy of the driver, session and cursor rules. cmm keeps these names stable for us.
+sys.dont_write_bytecode = True
+_loader = SourceFileLoader("cmm", str(CMM))
+cmm = importlib.util.module_from_spec(importlib.util.spec_from_loader("cmm", _loader))
+_loader.exec_module(cmm)
+Refused, call, cursor, load, read_window, relative, run, save, show, text_of, window_bounds = (
+    cmm.Refused, cmm.call, cmm.cursor, cmm.load, cmm.read_window, cmm.relative,
+    cmm.run, cmm.save, cmm.show, cmm.text_of, cmm.window_bounds,
+)
+
+
+def hold_front(pid: int) -> None:
+    """Hand the screen back if this app jumps forward in the next 2.5 seconds."""
+    p = subprocess.Popen(
+        ["cmm-cursor", "hold", "--pid", str(pid)], env=cmm.ENV, start_new_session=True, text=True,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    p.stdout.readline()  # It is watching now.
+
+
+def bind(session: str, pid: int, window: int) -> dict:
+    res = call("get_browser_state", {"pid": pid, "window_id": window, "session": session})
+    if not res.get("mutation_allowed"):
+        raise RuntimeError("Could not match this window to one exact browser window, so nothing will act on it")
+    cache = load(session)
+    cache["web"] = {"pid": pid, "window": window, "target": res["target_id"], "tabs": res["tabs"], "refs": {}}
+    save(session, cache)
+    return cache["web"]
+
+
+def print_tabs(web: dict) -> None:
+    for i, t in enumerate(web["tabs"]):
+        print(f"tab {i}{' (selected)' if t.get('active') else ''} {t.get('title')!r} {t.get('url')}")
+
+
+def cmd_attach(a) -> None:
+    try:
+        print_tabs(bind(a.session, a.pid, a.window))
+        return
+    except Refused as ex:
+        if ex.code not in ("browser_consent_required", "browser_requires_setup"):
+            raise
+    try:
+        call("browser_prepare", {
+            "pid": a.pid,
+            "window_id": a.window,
+            "session": a.session,
+            "strategy": {"kind": "existing_profile"},
+            "delivery_mode": "foreground" if a.foreground else "background",
+        })
+    except Refused as ex:
+        if ex.code == "background_unavailable":
+            raise RuntimeError(
+                "Chrome must come to the front once to ask its owner to allow this. "
+                "Ask the user first, then repeat with --foreground."
+            ) from ex
+        if "Close button" in str(ex):
+            # With many tabs open the driver looks for the button before Chrome has drawn it.
+            raise RuntimeError(
+                "The driver could not turn on Chrome's remote debugging by itself and left an empty New Tab open. "
+                "Ask the user to open chrome://inspect/#remote-debugging, tick the box that allows it "
+                "and close that tab. Then attach again."
+            ) from ex
+        raise
+    print_tabs(bind(a.session, a.pid, a.window))
+
+
+def tab_args(a) -> tuple[dict, dict]:
+    web = load(a.session).get("web")
+    if not web:
+        raise RuntimeError("Run `cmb attach` first")
+    if not 0 <= a.tab < len(web["tabs"]):
+        raise RuntimeError(f"No tab {a.tab}. Run `cmb tabs`")
+    return web, {"target_id": web["target"], "tab_id": web["tabs"][a.tab]["tab_id"], "session": a.session}
+
+
+def cmd_tabs(a) -> None:
+    web = load(a.session).get("web")
+    if not web:
+        raise RuntimeError("Run `cmb attach` first")
+    print_tabs(bind(a.session, web["pid"], web["window"]))
+
+
+def select_tab(session: str, web: dict, title: str) -> bool:
+    """Show the tab with this title again, if exactly one tab has it."""
+    # The page's own controls count towards the limit and can push the tabs out.
+    res = read_window(session, web["pid"], web["window"], limit=3000)
+    # Chrome adds notes to a tab's label, such as " - Pinned".
+    hits = [
+        e for e in res.get("elements", [])
+        if e.get("subrole") == "AXTabButton" and (e.get("label") == title or (e.get("label") or "").startswith(title + " - "))
+    ]
+    if not title or len(hits) != 1:
+        return False
+    call("click", {"element_token": hits[0]["element_token"], "session": session, "delivery_mode": "background"})
+    return True
+
+
+def cmd_new(a) -> None:
+    web = load(a.session).get("web")
+    if not web:
+        raise RuntimeError("Run `cmb attach` first")
+    if not re.match(r"https?://", a.url):
+        raise RuntimeError("Pass an http or https address")
+    before = bind(a.session, web["pid"], web["window"])["tabs"]
+    # Not `open -g`: Chrome brings itself to the front for a link from outside.
+    # The page's own controls count towards the limit and can push the toolbar out.
+    res = read_window(a.session, web["pid"], web["window"], limit=3000)
+    buttons = [e for e in res.get("elements", []) if e.get("role") == "AXButton" and e.get("label") == "New Tab"]
+    if len(buttons) != 1:
+        raise RuntimeError("Could not find Chrome's New Tab button. The screen may be locked")
+    hold_front(web["pid"])
+    call("click", {"element_token": buttons[0]["element_token"], "session": a.session, "delivery_mode": "background"})
+    # A new tab always shows first, so put the user's back.
+    deadline = time.time() + 5
+    while True:
+        web = bind(a.session, web["pid"], web["window"])
+        # Tab ids change on every read, so tell the new tab by its address.
+        seen = [t.get("url") for t in before]
+        fresh = []
+        for i, t in enumerate(web["tabs"]):
+            if t.get("url") in seen:
+                seen.remove(t.get("url"))
+            elif t.get("url") not in (None, "", "about:blank"):
+                fresh.append(i)
+        if len(web["tabs"]) > len(before) and fresh:
+            break
+        if time.time() > deadline:
+            raise RuntimeError("No new tab appeared. Check with `cmb tabs` before trying again")
+        time.sleep(0.1)
+    shown = next((t.get("title") for t in before if t.get("active")), None)
+    try:
+        restored = select_tab(a.session, web, shown or "")
+    except RuntimeError:
+        restored = False
+    if not restored:
+        print("Could not switch back to the tab the user was on. Tell them.", file=sys.stderr)
+    if len(fresh) != 1:
+        raise RuntimeError("Several tabs opened at once, so the address was not loaded. Run `cmb tabs`")
+    call("browser_navigate", {
+        "target_id": web["target"], "tab_id": web["tabs"][fresh[0]]["tab_id"], "session": a.session, "url": a.url,
+    })
+    print(f"tab {fresh[0]}")
+
+
+def cmd_read(a) -> None:
+    web, args = tab_args(a)
+    payload = {**args, "snapshot_format": "semantic_v2"}
+    if a.query:
+        payload["query"] = a.query
+    if a.more:
+        payload["continuation"] = a.more
+    res = call("get_browser_state", payload)
+    refs = res.get("refs", [])
+    cache = load(a.session)
+    page = res.get("page", {})
+    cache["web"]["refs"][str(a.tab)] = {
+        "title": page.get("title"),
+        "names": {r["ref"]: r.get("name") for r in refs},
+    }
+    save(a.session, cache)
+    print(f"{page.get('title')!r} {page.get('url')}")
+    print(res.get("outline", ""))
+    print("--- controls")
+    for r in refs:
+        value = f" = {r['value']!r}" if r.get("value") else ""
+        where = "" if r.get("visibility") == "in_viewport" else f" ({r.get('visibility')})"
+        print(f"{r['ref']} {r['role']} {r.get('name')!r}{value} [{','.join(r['actions'])}]{where}")
+    more = (res.get("snapshot") or {}).get("continuation")
+    if more:
+        print(f"More: --more {more}")
+
+
+def page_cursor(a, web: dict, click: bool) -> None:
+    """Point at a page control when its tab is the one on screen.
+
+    The driver does not report where a control is, so find the only element with
+    the same name in the window. With no unique match, leave the cursor alone
+    instead of pointing at the wrong thing.
+    """
+    known = web["refs"].get(str(a.tab), {})
+    name = known.get("names", {}).get(getattr(a, "ref", None))
+    if not name or not known.get("title"):
+        return
+    try:
+        res = read_window(a.session, web["pid"], web["window"], query=name.split("|")[0][:80])
+    except RuntimeError:
+        return
+    if not (res.get("window_title") or "").startswith(known["title"]):
+        return  # Another tab is showing.
+    elements = res.get("elements", [])
+    bounds = window_bounds(elements)
+    hits = [e for e in elements if e.get("frame") and e.get("label") == name and e["role"] != "AXWindow"]
+    if bounds and len(hits) == 1:
+        cursor(a.session, web["pid"], web["window"], relative(hits[0]["frame"], bounds), click)
+
+
+def web_act(a, tool: str, extra: dict, click: bool = False) -> None:
+    web, args = tab_args(a)
+    page_cursor(a, web, click)
+    show(call(tool, {**args, **extra}))
+
+
+def cmd_goto(a) -> None:
+    web_act(a, "browser_navigate", {"url": a.url})
+
+
+def cmd_click(a) -> None:
+    web_act(a, "browser_click", {"ref": a.ref}, click=True)
+
+
+def cmd_type(a) -> None:
+    web_act(a, "browser_type", {"ref": a.ref, "text": text_of(a), "replace": a.replace}, click=True)
+
+
+def cmd_select(a) -> None:
+    web_act(a, "browser_select", {"ref": a.ref, "label": a.label}, click=True)
+
+
+def cmd_scroll(a) -> None:
+    web_act(a, "browser_pointer", {"ref": a.ref, "action": "scroll", "delta_y": a.pixels})
+
+
+def cmd_shot(a) -> None:
+    _, args = tab_args(a)
+    path = pathlib.Path(a.path).expanduser().resolve()
+    r = run(
+        ["cua-driver", "call", "get_browser_state", "--screenshot-out-file", str(path)],
+        json.dumps({**args, "include_snapshot": False, "include_screenshot": True}),
+    )
+    if r.returncode != 0 or not path.exists():
+        raise RuntimeError(f"screenshot failed: {(r.stderr or r.stdout).strip()[:800]}")
+    print(path)
+
+
+# --- command line ---------------------------------------------------------
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="cmb", description="Act on pages in the Chrome you are signed in to.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    default = os.environ.get("CMM_SESSION", "default")
+
+    def add(name, func, text):
+        s = sub.add_parser(name, help=text, description=text)
+        s.set_defaults(func=func)
+        s.add_argument("--session", type=cmm.session_name, default=cmm.session_name(default))
+        return s
+
+    def tab(name, func, text, ref=False):
+        s = add(name, func, text)
+        s.add_argument("--tab", type=int, required=True)
+        if ref:
+            s.add_argument("--ref", required=True, help="control from the latest `cmb read`")
+        return s
+
+    s = add("attach", cmd_attach, "connect to a Chrome window and list its tabs")
+    s.add_argument("--pid", type=int, required=True)
+    s.add_argument("--window", type=int, required=True)
+    s.add_argument("--foreground", action="store_true", help="let Chrome come forward to ask for approval")
+    add("tabs", cmd_tabs, "list tabs again")
+    add("new", cmd_new, "open a URL in a new tab, then show the user's tab again").add_argument("url")
+    s = tab("read", cmd_read, "read a page and its controls")
+    s.add_argument("--query")
+    s.add_argument("--more", metavar="CONTINUATION")
+    tab("goto", cmd_goto, "open a URL in a tab").add_argument("url")
+    tab("click", cmd_click, "click a control", ref=True)
+    s = tab("type", cmd_type, "type into a field", ref=True)
+    s.add_argument("--text", required=True, help="'-' reads it from stdin")
+    s.add_argument("--replace", action="store_true")
+    tab("select", cmd_select, "choose an option in a native select", ref=True).add_argument("--label", required=True)
+    tab("scroll", cmd_scroll, "scroll a container", ref=True).add_argument("--pixels", type=int, default=600)
+    tab("screenshot", cmd_shot, "save an image of a tab").add_argument("path")
+    add("finish", cmm.cmd_finish, "end the session and remove the cursor")
+    return p
+
+
+def main() -> int:
+    a = parser().parse_args()
+    try:
+        cmm.ensure_driver()
+        a.func(a)
+        return 0
+    except (RuntimeError, OSError, ValueError, KeyError) as ex:
+        print(f"cmb: {ex}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
