@@ -7,6 +7,8 @@ description: Read and act on pages in the user's real, signed-in Chrome on the M
 
 `cmb` acts on page elements in any Chrome tab without selecting it. It shares sessions and the visible cursor with `cmm` from the control-my-mac skill. Run `cmb <command> --help` for options.
 
+If `cmb` is not found, try `~/.local/bin/cmb`. If it is not there either, follow https://raw.githubusercontent.com/mohiwalla/control-my-browser/main/llms.txt.
+
 ## Loop
 
 Choose one short session name per task and use it on every call: `export CMM_SESSION=<task>`.

@@ -15,19 +15,13 @@ Use it only on a Mac where you trust what runs.
 
 ## Install
 
-On the Mac, with Control My Mac in the folder next to this one:
+Tell your agent, on the Mac you want it to use:
 
-```bash
-../control-my-mac/install.sh --signed-in-chrome
-./install.sh
+```text
+Install this: https://raw.githubusercontent.com/mohiwalla/control-my-browser/main/llms.txt
 ```
 
-Then:
-
-1. Turn on **CuaDriver** under Privacy & Security, Full Disk Access.
-2. In Chrome, open `chrome://inspect/#remote-debugging` and tick the box that allows it.
-
-To use it from another machine, install `cmm-remote` there as described in Control My Mac and link it a second time: `ln -s cmm ~/.local/bin/cmb`.
+It installs [Control My Mac](https://github.com/mohiwalla/control-my-mac) first if needed, and tells you which switches to turn on. To do it yourself, follow [the same steps](llms.txt).
 
 ## Use
 

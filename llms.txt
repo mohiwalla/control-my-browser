@@ -1,0 +1,50 @@
+# Control My Browser
+
+> Lets an agent work in the Chrome a user is already signed in to, in a tab they are not looking at. It is an addition to Control My Mac.
+
+You are probably reading this because a user asked you to install it. Do the steps yourself. The user only has to approve what macOS and Chrome ask for.
+
+## Install
+
+Run these on the Mac.
+
+1. Tell the user what this allows, and wait for their yes. Any program running as them will be able to ask Cua Driver for access to pages they are logged in to. On macOS 27 and later it also needs Full Disk Access, which lets Cua Driver read almost all their files. It is early and has had little testing.
+
+2. Install Control My Mac, including its permissions: https://raw.githubusercontent.com/mohiwalla/control-my-mac/main/llms.txt
+   If it is already there, do its download and install step again, which updates it.
+
+3. Download and install. Running it again later updates it.
+
+   ```bash
+   set -e
+   dir="$HOME/.local/share/control-my-browser"
+   if [ -d "$dir/.git" ]; then git -C "$dir" pull --ff-only; else git clone https://github.com/mohiwalla/control-my-browser "$dir"; fi
+   "$dir/install.sh"
+   ```
+
+4. On macOS 27 or later, run `open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"`. Ask the user to turn on **CuaDriver**, or to add it with the + button from Applications. Then restart it:
+
+   ```bash
+   ~/.local/bin/cua-driver stop; ~/.local/bin/cmm status
+   ```
+
+5. Ask the user to open `chrome://inspect/#remote-debugging` in Chrome and tick the box that allows it.
+
+6. Connect. Chrome comes to the front and may show an **Allow** button. Tell the user before you run this.
+
+   ```bash
+   ~/.local/bin/cmm windows --app "Google Chrome"
+   ~/.local/bin/cmb attach --pid PID --window WINDOW --foreground
+   ~/.local/bin/cmb finish
+   ```
+
+7. Tell the user it is ready. New agent sessions load the `control-my-browser` skill by themselves. To use it in this session, read `~/.local/share/control-my-browser/skill/SKILL.md`.
+
+## Remove
+
+```bash
+rm -rf ~/.local/bin/cmb ~/.agents/skills/control-my-browser ~/.claude/skills/control-my-browser
+~/.local/share/control-my-mac/uninstall.sh && ~/.local/share/control-my-mac/install.sh
+```
+
+The second line reinstalls Control My Mac without access to Chrome. Then turn off Full Disk Access for CuaDriver and untick the box in Chrome.
